@@ -2,35 +2,40 @@ package com.promptmanager.ai;
 
 import com.promptmanager.util.AppSettings;
 
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+
 /**
  * Provider for Google Gemini via the Generative Language REST API.
  *
- * <p>Gemini's API shape differs from both OpenAI and Claude:
- * <ul>
- *   <li>Auth is via a {@code ?key=...} query parameter, not a header</li>
- *   <li>The request uses {@code "contents"} → {@code "parts"} nesting</li>
- *   <li>System instructions are a separate top-level field
- *       {@code "systemInstruction"}</li>
- *   <li>The model name is embedded in the URL path</li>
- * </ul>
+ * <p>Auth uses the {@code X-goog-api-key} header (not a query parameter
+ * or {@code Authorization: Bearer}).
  *
  * Settings keys:
  * <pre>
  *   ai.gemini.apiKey = AIza...
- *   ai.gemini.model  = gemini-1.5-flash
+ *   ai.gemini.model  = gemini-2.0-flash-latest
  * </pre>
  */
 public class GeminiProvider extends AbstractRestProvider {
 
     public static final String ID = "gemini";
 
-    private static final String BASE_URL      = "https://generativelanguage.googleapis.com/v1beta/models/";
-    private static final String DEFAULT_MODEL = "gemini-1.5-flash";
+    private static final String BASE_URL      =
+            "https://generativelanguage.googleapis.com/v1beta/models/";
+    private static final String DEFAULT_MODEL = "gemini-flash-latest";
+
+    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .build();
 
     @Override public String getId()   { return ID; }
     @Override public String getName() { return "Gemini (Google)"; }
 
-    /** The actual Gemini API key, embedded in the URL rather than a header. */
     private String geminiApiKey() {
         return AppSettings.getInstance().getProviderSetting(ID, "apiKey", "");
     }
@@ -41,24 +46,58 @@ public class GeminiProvider extends AbstractRestProvider {
 
     @Override
     protected String endpointUrl() {
-        // Auth key goes in the query string for Gemini, not a header
-        return BASE_URL + model() + ":generateContent?key=" + geminiApiKey();
+        var str = BASE_URL + model() + ":generateContent";
+        // System.out.println("endpointUrl = " + str);
+        return str;
     }
 
-    /**
-     * Returns empty so the base class does not add an Authorization header.
-     * Gemini auth is in the query string; see {@link #endpointUrl()}.
-     */
+    /** Not used - Gemini auth goes in X-goog-api-key, handled in complete(). */
     @Override
     protected String apiKey() { return ""; }
 
+    /**
+     * Overrides the base implementation to inject the {@code X-goog-api-key} header.
+     */
     @Override
-    protected String buildRequestBody(String prompt) {
-        // Shape:
-        // {
-        //   "systemInstruction": {"parts": [{"text": "..."}]},   <- optional
-        //   "contents": [{"parts": [{"text": "..."}]}]
-        // }
+    public String complete(String prompt) throws AiException {
+        if (prompt == null || prompt.isBlank()) {
+            throw new AiException("Prompt must not be blank");
+        }
+        String key = geminiApiKey();
+        if (key.isBlank()) {
+            throw new AiException("No API key configured for Gemini. Set ai.gemini.apiKey in Settings.");
+        }
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(endpointUrl()))
+                .timeout(Duration.ofSeconds(60))
+                .header("Content-Type",    "application/json")
+                .header("X-goog-api-key",  key)
+                .POST(HttpRequest.BodyPublishers.ofString(buildRequestBody(prompt)))
+                .build();
+        // System.out.println("GeminiProvider::complete request = " + request);
+        HttpResponse<String> response;
+        try {
+            response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (IOException e) {
+            throw new AiException("Network error contacting Gemini: " + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AiException("Request to Gemini was interrupted", e);
+        }
+
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            throw new AiException("Gemini returned HTTP " + response.statusCode()
+                    + ": " + response.body());
+        }
+
+        final String result = parseResponseBody(response.body());
+        // System.out.println("GeminiProvider::complete result = " + result);
+        return result;
+    }
+
+    @Override
+    protected String buildRequestBody(String prompt) throws AiException {
         String sys = getSystemMessage();
         StringBuilder sb = new StringBuilder("{");
         if (!sys.isBlank()) {
@@ -74,11 +113,9 @@ public class GeminiProvider extends AbstractRestProvider {
 
     @Override
     protected String parseResponseBody(String body) throws AiException {
-        // Response shape:
         // {"candidates":[{"content":{"parts":[{"text":"..."}],...},...}],...}
         int partsIdx = body.indexOf("\"parts\"");
         if (partsIdx < 0) throw new AiException("No 'parts' field in Gemini response: " + body);
-        String afterParts = body.substring(partsIdx);
-        return jsonString(afterParts, "text");
+        return jsonString(body.substring(partsIdx), "text");
     }
 }
