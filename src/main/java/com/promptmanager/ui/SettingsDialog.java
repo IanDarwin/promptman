@@ -1,6 +1,6 @@
 package com.promptmanager.ui;
 
-import com.promptmanager.ai.AiProvider;
+import com.promptmanager.ai.*;
 import com.promptmanager.util.AppSettings;
 
 import javax.swing.*;
@@ -9,6 +9,7 @@ import java.awt.*;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.prefs.Preferences;
 
 /**
  * Settings dialog.
@@ -27,6 +28,8 @@ public class SettingsDialog extends JDialog {
     private final JPanel                    providerCards  = new JPanel(new CardLayout());
     /** Maps provider id → the fields shown for that provider. */
     private final Map<String, ProviderPanel> providerPanels = new LinkedHashMap<>();
+    // java.util.Preferences to save last-chosen provider
+    Preferences prefs= Preferences.userNodeForPackage(getClass());
 
     // ---- OCR ----
     private final JTextField tessDataField = new JTextField(40);
@@ -82,11 +85,11 @@ public class SettingsDialog extends JDialog {
         if (providers.isEmpty()) {
             // Fallback if ServiceLoader finds nothing (e.g. running from IDE without resources)
             providers = List.of(
-                new com.promptmanager.ai.OpenAiProvider(),
-                new com.promptmanager.ai.ClaudeProvider(),
-                new com.promptmanager.ai.GeminiProvider(),
-                new com.promptmanager.ai.OllamaProvider(),
-                new com.promptmanager.ai.LlamaCppProvider()
+                new OpenAiProvider(),
+                new ClaudeProvider(),
+                new GeminiProvider(),
+                new OllamaProvider(),
+                new LlamaCppProvider()
             );
         }
 
@@ -96,9 +99,25 @@ public class SettingsDialog extends JDialog {
             providerPanels.put(p.getName(), panel);
             providerCards.add(panel, p.getName());
         }
+        String lastUsedProvider = prefs.get("chosen_provider", "NONE");
+        if ("NONE".equals(lastUsedProvider)) {
+            for (AiProvider p : providers) {
+                if (p.isAvailable()) {
+                    lastUsedProvider = p.getName();
+                    prefs.put("chosen_provider", lastUsedProvider);
+                }
+            }
+            if ("NONE".equals(lastUsedProvider)) {
+                lastUsedProvider = null;
+            }
+        }
+        if (lastUsedProvider != null) {
+            providerCombo.setSelectedItem(lastUsedProvider);
+        }
 
         providerCombo.addActionListener(e -> {
             String selected = (String) providerCombo.getSelectedItem();
+            prefs.put("chosen_provider", selected);
             ((CardLayout) providerCards.getLayout()).show(providerCards, selected);
         });
 
