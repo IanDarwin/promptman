@@ -84,4 +84,12 @@ public interface AiProvider {
                 .findFirst()
                 .orElse(null);
     }
+
+    static AiProvider findByName(String name) {
+        if (name == null) return null;
+        return loadAll().stream()
+                .filter(p -> p.getName().equalsIgnoreCase(name))
+                .findFirst()
+                .orElse(null);
+    }
 }
