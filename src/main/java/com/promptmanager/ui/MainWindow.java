@@ -1,5 +1,7 @@
 package com.promptmanager.ui;
 
+import com.promptmanager.ai.AiException;
+import com.promptmanager.ai.AiProvider;
 import com.promptmanager.dao.DatabaseManager;
 import com.promptmanager.dao.PromptDAO;
 import com.promptmanager.dao.StockPhraseDAO;
@@ -19,6 +21,7 @@ import java.net.URI;
 import java.sql.SQLException;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.prefs.Preferences;
 
 /**
  * Main application window.
@@ -257,7 +260,13 @@ public class MainWindow extends JFrame {
         loadScreenshotBtn.setEnabled(true);
         loadScreenshotBtn.setToolTipText("Load an image via browse, drag-and-drop, or clipboard paste, then OCR into Wording");
         loadScreenshotBtn.addActionListener(e -> onLoadScreenshot());
-        refineBtn.setEnabled(false);
+        refineBtn.addActionListener(e -> {
+            try {
+                refineWording();
+            } catch (AiException ex) {
+                throw new RuntimeException(ex);
+            }
+        });
         refineBtn.setToolTipText("AI refinement not yet implemented");
         copyButton.setText("Copy Text to clipboard");
         copyButton.addActionListener(e -> {
@@ -304,6 +313,20 @@ public class MainWindow extends JFrame {
 
         clearDetail();
         return panel;
+    }
+
+    private void refineWording() throws AiException {
+        String rawPrompt = wordingArea.getText();
+        String prompt = "Refine this AI Prompt:\n\n" + rawPrompt;
+        String result = "Refined!";
+        String name = Preferences.userNodeForPackage(getClass()).get("chosen_provider", null);
+        if (name == null) {
+            JOptionPane.showMessageDialog(this, "Choose a provider first");
+            return;
+        }
+	    AiProvider provider = AiProvider.findByName(name);
+        result = provider.complete(prompt);
+        wordingArea.setText(result);
     }
 
     private JPanel buildStockPhrasesPanel() {
