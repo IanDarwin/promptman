@@ -1,7 +1,9 @@
 # PromptMan, the AI Prompt Manager
 
-A desktop application for storing, searching, and managing AI prompts.
-Implemented in Java Swing.
+A desktop application for storing, searching, managing and running AI prompts.
+This lets you re-use a prompt with different AI providers, or run it multiple times
+to see the different results you get.
+Or just treat it like a regular chatbot!
 
 ---
 
