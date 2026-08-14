@@ -1,7 +1,7 @@
 package com.promptmanager.ai;
 
-import java.util.ServiceLoader;
 import java.util.List;
+import java.util.ServiceLoader;
 import java.util.ArrayList;
 
 /**
@@ -13,10 +13,6 @@ import java.util.ArrayList;
  * third-party providers can be added by dropping a JAR on the classpath
  * that contains an implementation and a META-INF/services registration.
  *
- * <p>Providers are stateless with respect to conversation history: each call
- * to {@link #complete} is an independent request.  Conversation threading,
- * if needed later, can be layered on top.
- *
  * <h2>Registering a provider</h2>
  * Add a file {@code META-INF/services/com.promptmanager.ai.AiProvider}
  * containing the fully-qualified class name of your implementation.
@@ -25,17 +21,41 @@ public interface AiProvider {
 
     /**
      * Send {@code prompt} to the provider and return the response text.
+     * This is a convenience method for single-turn interactions; it is
+     * equivalent to calling {@link #complete(List)} with a one-element history.
      *
      * @param prompt  the user prompt; never null or blank
      * @return        the provider's response; never null
-     * @throws AiException if the request fails for any reason (network error,
-     *                     auth failure, rate limit, malformed response, etc.)
+     * @throws AiException if the request fails for any reason
      */
     String complete(String prompt) throws AiException;
 
     /**
-     * Optional system message prepended to every request, e.g.
-     * "You are a prompt engineer. Improve the following prompt."
+     * Send a full conversation history to the provider and return the
+     * assistant's next response.  The last message in {@code history}
+     * must have role {@link Conversation.Message#USER}.
+     *
+     * <p>The default implementation extracts the last user message and
+     * delegates to {@link #complete(String)}, giving single-turn behaviour.
+     * Providers that support multi-turn conversations override this method
+     * to serialise the full history into their request body.
+     *
+     * @param history the full message history; must not be null or empty
+     * @return        the provider's response text; never null
+     * @throws AiException if the request fails
+     */
+    default String complete(List<Conversation.Message> history) throws AiException {
+        if (history == null || history.isEmpty()) {
+            throw new AiException("Conversation history must not be empty");
+        }
+        // Default: send only the last user message (no memory).
+        // Override in providers that support the full message array.
+        Conversation.Message last = history.get(history.size() - 1);
+        return complete(last.content());
+    }
+
+    /**
+     * Optional system message prepended to every request.
      * Defaults to an empty string (no system message).
      * Providers that don't support system messages should ignore it.
      */
@@ -56,8 +76,7 @@ public interface AiProvider {
 
     /**
      * Performs a lightweight check to confirm the provider is reachable
-     * and (where possible) that credentials are valid, without consuming
-     * significant tokens or quota.
+     * and (where possible) that credentials are valid.
      *
      * @return {@code true} if the provider appears ready to use
      */
@@ -85,6 +104,10 @@ public interface AiProvider {
                 .orElse(null);
     }
 
+    /**
+     * Finds a provider by its {@link #getName() name}, or returns {@code null}
+     * if none is registered with that name.
+     */
     static AiProvider findByName(String name) {
         if (name == null) return null;
         return loadAll().stream()

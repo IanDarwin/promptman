@@ -6,20 +6,19 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 
 /**
  * Shared HTTP plumbing for REST-based AI providers.
  *
  * <p>Subclasses supply:
  * <ul>
- *   <li>{@link #buildRequestBody(String)} — provider-specific JSON payload</li>
+ *   <li>{@link #buildRequestBody(String)} — single-turn JSON payload</li>
+ *   <li>{@link #buildRequestBody(List)} — multi-turn JSON payload (optional override)</li>
  *   <li>{@link #parseResponseBody(String)} — extract the reply text from JSON</li>
  *   <li>{@link #endpointUrl()} — the full POST URL</li>
  *   <li>{@link #apiKey()} — Bearer token / API key, or empty string if none</li>
  * </ul>
- *
- * <p>All providers share a single {@link HttpClient} instance (thread-safe,
- * reuses connections) configured with a 30-second timeout.
  */
 public abstract class AbstractRestProvider implements AiProvider {
 
@@ -29,30 +28,54 @@ public abstract class AbstractRestProvider implements AiProvider {
 
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
-    // ---- Template method: subclasses implement these ----
+    // ---- Template methods ----
 
-    /** Full URL of the chat/completions endpoint. */
     protected abstract String endpointUrl();
-
-    /**
-     * API key / Bearer token.  Return an empty string for providers that
-     * need no authentication (e.g. local Ollama, llama-cpp).
-     */
     protected abstract String apiKey();
-
-    /**
-     * Build the JSON request body for the given user prompt.
-     * Implementations should honour {@link #getSystemMessage()} if the
-     * provider supports a system role.
-     */
     protected abstract String buildRequestBody(String prompt) throws AiException;
+    protected abstract String parseResponseBody(String responseBody) throws AiException;
 
     /**
-     * Extract the reply text from the raw JSON response body.
+     * Build a JSON request body for a full conversation history.
      *
-     * @throws AiException if the response cannot be parsed or indicates an error
+     * <p>The default implementation serialises the history as a standard
+     * OpenAI-style {@code messages} array, which works for OpenAI, Ollama,
+     * llama-cpp, and Claude (all use the same role/content shape).
+     * Gemini overrides this because it uses a different schema
+     * ({@code contents} / {@code parts}, and {@code "model"} instead of
+     * {@code "assistant"}).
+     *
+     * <p>Subclasses that need provider-specific serialisation should override
+     * this method; subclasses that are happy with the OpenAI shape do not.
      */
-    protected abstract String parseResponseBody(String responseBody) throws AiException;
+    protected String buildRequestBody(List<Conversation.Message> history) throws AiException {
+        StringBuilder sb = new StringBuilder("{");
+        appendModelField(sb);   // hook for subclasses that need a model name
+        sb.append("\"messages\":[");
+        String sys = getSystemMessage();
+        if (!sys.isBlank()) {
+            sb.append("{\"role\":\"system\",\"content\":\"")
+              .append(jsonEscape(sys)).append("\"},");
+        }
+        for (int i = 0; i < history.size(); i++) {
+            Conversation.Message m = history.get(i);
+            sb.append("{\"role\":\"").append(jsonEscape(m.role()))
+              .append("\",\"content\":\"").append(jsonEscape(m.content())).append("\"}");
+            if (i < history.size() - 1) sb.append(",");
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    /**
+     * Hook called by the default {@link #buildRequestBody(List)} to prepend
+     * a {@code "model":"..."} field.  Returns nothing by default (providers
+     * that don't need a model field, or that embed it elsewhere, can ignore
+     * this).  Subclasses such as {@link OpenAiProvider} override it.
+     */
+    protected void appendModelField(StringBuilder sb) {
+        // no-op by default
+    }
 
     // ---- Shared HTTP execution ----
 
@@ -61,9 +84,19 @@ public abstract class AbstractRestProvider implements AiProvider {
         if (prompt == null || prompt.isBlank()) {
             throw new AiException("Prompt must not be blank");
         }
+        return send(buildRequestBody(prompt));
+    }
 
-        String body = buildRequestBody(prompt);  // may throw AiException — propagates directly
+    @Override
+    public String complete(List<Conversation.Message> history) throws AiException {
+        if (history == null || history.isEmpty()) {
+            throw new AiException("Conversation history must not be empty");
+        }
+        return send(buildRequestBody(history));
+    }
 
+    /** Shared HTTP POST used by both complete() overloads. */
+    protected String send(String body) throws AiException {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(endpointUrl()))
                 .timeout(REQUEST_TIMEOUT)
@@ -73,7 +106,6 @@ public abstract class AbstractRestProvider implements AiProvider {
         if (key != null && !key.isBlank()) {
             builder.header("Authorization", "Bearer " + key);
         }
-
         builder.POST(HttpRequest.BodyPublishers.ofString(body));
 
         HttpResponse<String> response;
@@ -97,8 +129,6 @@ public abstract class AbstractRestProvider implements AiProvider {
     @Override
     public boolean isAvailable() {
         try {
-            // A minimal probe: send a tiny prompt and check we get a response.
-            // Subclasses may override with a cheaper health-check if available.
             complete("Say OK");
             return true;
         } catch (AiException e) {
@@ -106,14 +136,8 @@ public abstract class AbstractRestProvider implements AiProvider {
         }
     }
 
-    // ---- Minimal JSON helpers (no external library required) ----
+    // ---- JSON helpers ----
 
-    /**
-     * Extracts the string value of a top-level JSON key from a flat object.
-     * Enough for the simple response shapes we deal with; not a general parser.
-     *
-     * Example: {@code jsonString("{\"content\":\"hello\"}", "content")} → {@code "hello"}
-     */
     protected static String jsonString(String json, String key) throws AiException {
         String search = "\"" + key + "\"";
         int keyIdx = json.indexOf(search);
@@ -124,7 +148,7 @@ public abstract class AbstractRestProvider implements AiProvider {
         if (start < 0) throw new AiException("Malformed JSON: no string value for key '" + key + "'");
         int end = start + 1;
         while (end < json.length()) {
-            if (json.charAt(end) == '\\') { end += 2; continue; }  // skip escape
+            if (json.charAt(end) == '\\') { end += 2; continue; }
             if (json.charAt(end) == '"')  { break; }
             end++;
         }
@@ -135,7 +159,6 @@ public abstract class AbstractRestProvider implements AiProvider {
                    .replace("\\\\", "\\");
     }
 
-    /** Safely escape a string for embedding in a JSON value. */
     protected static String jsonEscape(String s) {
         return s.replace("\\", "\\\\")
                 .replace("\"", "\\\"")

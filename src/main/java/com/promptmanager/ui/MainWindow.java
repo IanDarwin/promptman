@@ -10,7 +10,6 @@ import com.promptmanager.model.StockPhrase;
 import com.promptmanager.util.AppSettings;
 
 import javax.swing.*;
-import javax.swing.border.TitledBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import java.awt.*;
@@ -28,10 +27,10 @@ import java.util.prefs.Preferences;
  *
  * Layout (left-to-right split pane):
  *   LEFT  — search bar + prompt table
- *   RIGHT — detail / edit panel
- *
- * A second JSplitPane inside the right side separates the
- * edit fields (top) from the stock-phrases panel (bottom).
+ *   RIGHT — vertical stack:
+ *             detail / edit panel  (top)
+ *             conversation panel   (middle)
+ *             stock phrases        (bottom)
  */
 public class MainWindow extends JFrame {
 
@@ -51,25 +50,29 @@ public class MainWindow extends JFrame {
     private final JTextArea   wordingArea   = new JTextArea(10, 40);
     private final JTextArea   commentsArea  = new JTextArea(5, 40);
 
-    // ---- Right panel – action buttons ----
-    private final JButton newBtn    = new JButton("New");
-    private final JButton saveBtn   = new JButton("Save");
-    private final JButton deleteBtn = new JButton("Delete");
-
-    // ---- Stub buttons (not yet wired) ----
+    // ---- Wording action buttons ----
     private final JButton loadScreenshotBtn = new JButton("Load Screenshot…");
     private final JButton refineBtn         = new JButton("Refine with AI…");
-    private final JButton copyButton        = new JButton("Copy text");
+    private final JButton copyButton        = new JButton("Copy to clipboard");
+    private final JButton sendToAiBtn       = new JButton("Send to AI");
+
+    // ---- Record action buttons ----
+    private final JButton newBtn    = new JButton("New");
+    private final JButton saveBtn   = new JButton("Save");
+    private final JButton reloadBtn = new JButton("Reload");
+    private final JButton deleteBtn = new JButton("Delete");
 
     // ---- Stock phrases panel ----
     private final DefaultListModel<StockPhrase> phraseListModel = new DefaultListModel<>();
     private final JList<StockPhrase>            phraseList      = new JList<>(phraseListModel);
     private final JRadioButton prependRadio = new JRadioButton("Prepend");
     private final JRadioButton replaceRadio = new JRadioButton("Replace");
-    private final JRadioButton appendRadio  = new JRadioButton("Append", true);
+
+    // ---- Conversation panel ----
+    private ConversationPanel conversationPanel;
 
     // ---- State ----
-    private Prompt currentPrompt = null;   // null means no selection / new record
+    private Prompt currentPrompt = null;
     private boolean dirty = false;
 
     // ---- Constants ----
@@ -80,8 +83,8 @@ public class MainWindow extends JFrame {
 
     public MainWindow(DatabaseManager dbManager) {
         super("PromptMan, the AI Prompt Manager");
-        this.dbManager     = dbManager;
-        this.promptDAO     = new PromptDAO(dbManager);
+        this.dbManager      = dbManager;
+        this.promptDAO      = new PromptDAO(dbManager);
         this.stockPhraseDAO = new StockPhraseDAO(dbManager);
 
         initUI();
@@ -93,8 +96,7 @@ public class MainWindow extends JFrame {
             @Override public void windowClosing(WindowEvent e) { onExit(); }
         });
 
-        AppSettings s = AppSettings.getInstance();
-        setSize(1100, 680);
+        setSize(1100, 780);
         setLocationRelativeTo(null);
     }
 
@@ -131,7 +133,7 @@ public class MainWindow extends JFrame {
         fileMenu.add(exitItem);
 
         JMenu toolsMenu = new JMenu("Tools");
-        JMenuItem managePhrasesItem = new JMenuItem("Manage Stock Phrases…");
+        JMenuItem managePhrasesItem = new JMenuItem("Stock Phrases…");
         JMenuItem settingsItem      = new JMenuItem("Settings…");
         managePhrasesItem.addActionListener(e -> openManagePhrases());
         settingsItem.addActionListener(e -> openSettings());
@@ -143,12 +145,10 @@ public class MainWindow extends JFrame {
         JMenuItem usage = new JMenuItem("Usage (Opens in your browser)");
         if (Desktop.isDesktopSupported()) {
             usage.addActionListener(e -> {
-                var desktop = Desktop.getDesktop();
                 try {
-                    desktop.browse(new URI(URL));
+                    Desktop.getDesktop().browse(new URI(URL));
                 } catch (Exception e1) {
-                    JOptionPane.showMessageDialog(this,
-                            "Failed to open browser to " + URL);
+                    JOptionPane.showMessageDialog(this, "Failed to open browser to " + URL);
                 }
             });
         } else {
@@ -171,7 +171,6 @@ public class MainWindow extends JFrame {
         JPanel panel = new JPanel(new BorderLayout(4, 4));
         panel.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 3));
 
-        // Search bar
         JPanel searchBar = new JPanel(new BorderLayout(4, 0));
         searchBar.add(new JLabel("Search:"), BorderLayout.WEST);
         searchBar.add(searchField, BorderLayout.CENTER);
@@ -181,14 +180,12 @@ public class MainWindow extends JFrame {
         clearBtn.addActionListener(e -> { searchField.setText(""); loadPrompts(null); });
         searchBar.add(clearBtn, BorderLayout.EAST);
 
-        // Live search on typing
         searchField.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent e)  { liveSearch(); }
             @Override public void removeUpdate(DocumentEvent e)  { liveSearch(); }
             @Override public void changedUpdate(DocumentEvent e) { liveSearch(); }
         });
 
-        // Table
         promptTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         promptTable.setRowHeight(24);
         promptTable.getColumnModel().getColumn(0).setPreferredWidth(220);
@@ -208,23 +205,28 @@ public class MainWindow extends JFrame {
         return panel;
     }
 
-    // ---- Right panel ----
+    // ---- Right panel — three-way vertical split ----
 
     private JSplitPane buildRightPanel() {
-        JSplitPane rightSplit = new JSplitPane(
+        conversationPanel = new ConversationPanel(
+                wordingArea::getText,
+                this::activeProvider);
+
+        // detail + conversation in inner split (top portion)
+        JSplitPane upperSplit = new JSplitPane(
                 JSplitPane.VERTICAL_SPLIT,
                 buildDetailPanel(),
-                buildStockPhrasesPanel());
-        rightSplit.setDividerLocation(420);
-        rightSplit.setResizeWeight(0.75);
-        return rightSplit;
+                conversationPanel);
+        upperSplit.setDividerLocation(380);
+        upperSplit.setResizeWeight(0.55);
+
+        return upperSplit;
     }
 
     private JPanel buildDetailPanel() {
         JPanel panel = new JPanel(new BorderLayout(6, 6));
         panel.setBorder(BorderFactory.createEmptyBorder(6, 3, 3, 6));
 
-        // Fields
         JPanel fields = new JPanel(new GridBagLayout());
         GridBagConstraints gc = new GridBagConstraints();
         gc.insets  = new Insets(4, 4, 4, 4);
@@ -244,9 +246,9 @@ public class MainWindow extends JFrame {
         dateLabel.setForeground(Color.GRAY);
         fields.add(dateLabel, gc);
 
-        // Wording
+        // Prompt (was Wording)
         gc.gridx = 0; gc.gridy = 2; gc.weightx = 0; gc.gridwidth = 1; gc.fill = GridBagConstraints.NONE;
-        fields.add(new JLabel("Wording:"), gc);
+        fields.add(new JLabel("Prompt:"), gc);
         wordingArea.setLineWrap(true);
         wordingArea.setWrapStyleWord(true);
         JScrollPane wordingScroll = new JScrollPane(wordingArea);
@@ -255,40 +257,36 @@ public class MainWindow extends JFrame {
         gc.fill = GridBagConstraints.BOTH; gc.gridwidth = 1;
         fields.add(wordingScroll, gc);
 
-        // Buttons beside wording
-        JPanel wordingButtons = new JPanel(new GridLayout(3, 1, 4, 4));
+        // Buttons beside prompt
+        JPanel wordingButtons = new JPanel(new GridLayout(4, 1, 4, 4));
         loadScreenshotBtn.setEnabled(true);
-        loadScreenshotBtn.setToolTipText("Load an image via browse, drag-and-drop, or clipboard paste, then OCR into Wording");
+        loadScreenshotBtn.setToolTipText("Load an image via browse, drag-and-drop, or clipboard paste, then OCR into Prompt");
         loadScreenshotBtn.addActionListener(e -> onLoadScreenshot());
         refineBtn.addActionListener(e -> {
             try {
                 refineWording();
             } catch (AiException ex) {
-                throw new RuntimeException(ex);
+                showError("AI error: " + ex.getMessage());
             }
         });
-        refineBtn.setToolTipText("AI refinement not yet implemented");
-        copyButton.setText("Copy Text to clipboard");
+        refineBtn.setToolTipText("Ask AI to improve this prompt");
         copyButton.addActionListener(e -> {
-                    Clipboard clipboard = this.getToolkit().getSystemClipboard();
-                    StringSelection contents = new StringSelection(wordingArea.getText());
-                    clipboard.setContents(contents, new ClipboardOwner() {
-                        public void lostOwnership(Clipboard clipboard,
-                                                  Transferable contents) {
-                            // don't care
-                        }
-
-                    });
-                }
-                );
+            Clipboard clipboard = getToolkit().getSystemClipboard();
+            clipboard.setContents(new StringSelection(wordingArea.getText()),
+                    (cb, contents) -> { /* don't care */ });
+        });
+        sendToAiBtn.setToolTipText("Copy this prompt to the Conversation panel and submit it to the AI");
+        sendToAiBtn.addActionListener(e -> onSendToAi());
         wordingButtons.add(loadScreenshotBtn);
         wordingButtons.add(refineBtn);
         wordingButtons.add(copyButton);
+        wordingButtons.add(sendToAiBtn);
         gc.gridx = 2; gc.weightx = 0; gc.fill = GridBagConstraints.NONE; gc.anchor = GridBagConstraints.NORTH;
         fields.add(wordingButtons, gc);
 
         // Comments
-        gc.gridx = 0; gc.gridy = 3; gc.fill = GridBagConstraints.NONE; gc.anchor = GridBagConstraints.NORTHWEST; gc.weightx = 0; gc.weighty = 0;
+        gc.gridx = 0; gc.gridy = 3; gc.fill = GridBagConstraints.NONE;
+        gc.anchor = GridBagConstraints.NORTHWEST; gc.weightx = 0; gc.weighty = 0;
         fields.add(new JLabel("Comments:"), gc);
         commentsArea.setLineWrap(true);
         commentsArea.setWrapStyleWord(true);
@@ -300,15 +298,16 @@ public class MainWindow extends JFrame {
 
         panel.add(fields, BorderLayout.CENTER);
 
-        // Action buttons at the bottom
         JPanel btnPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 4));
         newBtn.addActionListener(e -> onNew());
         saveBtn.addActionListener(e -> onSave());
+        reloadBtn.addActionListener(e -> onReload());
+        reloadBtn.setToolTipText("Discard unsaved changes and reload the saved version");
         deleteBtn.addActionListener(e -> onDelete());
         btnPanel.add(newBtn);
         btnPanel.add(saveBtn);
+        btnPanel.add(reloadBtn);
         btnPanel.add(deleteBtn);
-
         panel.add(btnPanel, BorderLayout.SOUTH);
 
         clearDetail();
@@ -318,49 +317,18 @@ public class MainWindow extends JFrame {
     private void refineWording() throws AiException {
         String rawPrompt = wordingArea.getText();
         String prompt = "Refine this AI Prompt:\n\n" + rawPrompt;
-        String result = "Refined!";
         String name = Preferences.userNodeForPackage(getClass()).get("chosen_provider", null);
         if (name == null) {
-            JOptionPane.showMessageDialog(this, "Choose a provider first");
+            JOptionPane.showMessageDialog(this, "Choose a provider first in Settings.");
             return;
         }
-	    AiProvider provider = AiProvider.findByName(name);
-        result = provider.complete(prompt);
+        AiProvider provider = AiProvider.findByName(name);
+        if (provider == null) {
+            JOptionPane.showMessageDialog(this, "Provider not found: " + name);
+            return;
+        }
+        String result = provider.complete(prompt);
         wordingArea.setText(result);
-    }
-
-    private JPanel buildStockPhrasesPanel() {
-        JPanel panel = new JPanel(new BorderLayout(4, 4));
-        panel.setBorder(new TitledBorder("Stock Phrases"));
-
-        phraseList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        phraseList.addMouseListener(new java.awt.event.MouseAdapter() {
-            @Override public void mouseClicked(java.awt.event.MouseEvent e) {
-                if (e.getClickCount() == 2) applyStockPhrase();
-            }
-        });
-
-        // Insert mode radio buttons
-        ButtonGroup group = new ButtonGroup();
-        group.add(prependRadio);
-        group.add(replaceRadio);
-        group.add(appendRadio);
-
-        JPanel radioPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        radioPanel.add(new JLabel("Insert mode:"));
-        radioPanel.add(prependRadio);
-        radioPanel.add(replaceRadio);
-        radioPanel.add(appendRadio);
-
-        JButton applyBtn = new JButton("Apply ▶");
-        applyBtn.addActionListener(e -> applyStockPhrase());
-        radioPanel.add(Box.createHorizontalStrut(12));
-        radioPanel.add(applyBtn);
-
-        panel.add(new JScrollPane(phraseList), BorderLayout.CENTER);
-        panel.add(radioPanel, BorderLayout.SOUTH);
-
-        return panel;
     }
 
     // =========================================================
@@ -377,13 +345,13 @@ public class MainWindow extends JFrame {
     private void onSave() {
         String summary = summaryField.getText().trim();
         if (summary.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Summary cannot be empty.", "Validation", JOptionPane.WARNING_MESSAGE);
+            JOptionPane.showMessageDialog(this, "Summary cannot be empty.", "Validation",
+                    JOptionPane.WARNING_MESSAGE);
             summaryField.requestFocus();
             return;
         }
         try {
             if (currentPrompt == null) {
-                // New record
                 currentPrompt = new Prompt(summary, wordingArea.getText());
                 currentPrompt.setComments(commentsArea.getText());
                 promptDAO.insert(currentPrompt);
@@ -396,7 +364,6 @@ public class MainWindow extends JFrame {
             dirty = false;
             dateLabel.setText(currentPrompt.getDateCreated().format(DISPLAY_FMT));
             loadPrompts(searchField.getText());
-            // Re-select the saved row
             selectPromptInTable(currentPrompt.getId());
         } catch (SQLException e) {
             showError("Could not save prompt: " + e.getMessage());
@@ -422,10 +389,7 @@ public class MainWindow extends JFrame {
     private void onTableSelect() {
         int row = promptTable.getSelectedRow();
         if (row < 0) return;
-        if (!checkDirty()) {
-            // Re-select the previous row without triggering another event
-            return;
-        }
+        if (!checkDirty()) return;
         Prompt p = tableModel.getPromptAt(row);
         currentPrompt = p;
         summaryField.setText(p.getSummary());
@@ -467,16 +431,59 @@ public class MainWindow extends JFrame {
             wordingArea.setText(phrase);
         } else if (prependRadio.isSelected()) {
             wordingArea.setText(phrase + (current.isEmpty() ? "" : "\n\n" + current));
-        } else { // append
+        } else {
             wordingArea.setText(current + (current.isEmpty() ? "" : "\n\n") + phrase);
         }
         wordingArea.requestFocus();
         dirty = true;
     }
 
+    private void onSendToAi() {
+        String prompt = wordingArea.getText().trim();
+        if (prompt.isEmpty()) {
+            showError("The Prompt field is empty — nothing to send.");
+            return;
+        }
+        conversationPanel.sendPrompt(prompt);
+    }
+
+    private void onReload() {
+        if (currentPrompt == null) {
+            // New unsaved record — just clear
+            clearDetail();
+            return;
+        }
+        // Re-read the saved record from the database
+        try {
+            java.util.List<com.promptmanager.model.Prompt> list =
+                    promptDAO.search(currentPrompt.getSummary());
+            list.stream()
+                .filter(p -> p.getId() == currentPrompt.getId())
+                .findFirst()
+                .ifPresent(p -> {
+                    summaryField.setText(p.getSummary());
+                    wordingArea.setText(p.getWording());
+                    commentsArea.setText(p.getComments());
+                    wordingArea.setCaretPosition(0);
+                    dirty = false;
+                });
+        } catch (SQLException e) {
+            showError("Could not reload prompt: " + e.getMessage());
+        }
+    }
+
     // =========================================================
     //  Helpers
     // =========================================================
+
+    /**
+     * Returns the currently active {@link AiProvider} as selected in Settings,
+     * or {@code null} if none is configured.
+     */
+    private AiProvider activeProvider() {
+        String id = AppSettings.getInstance().getActiveProviderId();
+        return AiProvider.findById(id);
+    }
 
     private void loadPrompts(String searchTerm) {
         try {
@@ -523,10 +530,6 @@ public class MainWindow extends JFrame {
         }
     }
 
-    /**
-     * If there are unsaved changes, ask the user what to do.
-     * Returns true if it's safe to proceed, false if the user cancelled.
-     */
     private boolean checkDirty() {
         if (!dirty) return true;
         int choice = JOptionPane.showConfirmDialog(this,
@@ -548,15 +551,25 @@ public class MainWindow extends JFrame {
     }
 
     private void openManagePhrases() {
-        new StockPhrasesDialog(this, stockPhraseDAO).setVisible(true);
-        loadStockPhrases();  // refresh after dialog closes
+        new StockPhrasesDialog(this, stockPhraseDAO, this::insertPhrase, wordingArea::getText).setVisible(true);
+    }
+
+    /**
+     * Receives the phrase text from {@link StockPhrasesDialog} via its
+     * {@code Consumer<String>} callback.  The dialog pre-applies the
+     * Prepend / Replace / Append mode before invoking this, so we receive
+     * the final string to place in the prompt field.
+     */
+    void insertPhrase(String text) {
+        wordingArea.setText(text);
+        wordingArea.requestFocus();
+        markDirty();
     }
 
     private void showError(String msg) {
         JOptionPane.showMessageDialog(this, msg, "Error", JOptionPane.ERROR_MESSAGE);
     }
 
-    // Wire dirty-tracking after all fields are created
     public void wireDirtyTracking() {
         summaryField.getDocument().addDocumentListener(docListener());
         wordingArea .getDocument().addDocumentListener(docListener());

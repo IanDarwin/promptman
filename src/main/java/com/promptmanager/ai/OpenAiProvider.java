@@ -3,17 +3,9 @@ package com.promptmanager.ai;
 import com.promptmanager.util.AppSettings;
 
 /**
- * Provider for OpenAI-compatible APIs.
+ * Provider for OpenAI-compatible APIs (ChatGPT, Ollama, llama-cpp).
  *
- * <p>This single implementation covers three cases because they all share
- * the same {@code /v1/chat/completions} request/response shape:
- * <ul>
- *   <li><b>ChatGPT</b> — base URL {@code https://api.openai.com/v1}, API key required</li>
- *   <li><b>Ollama</b>  — base URL {@code http://localhost:11434/v1}, no API key</li>
- *   <li><b>llama-cpp</b> — base URL {@code http://localhost:8080/v1}, no API key</li>
- * </ul>
- *
- * Settings keys (in settings.properties):
+ * Settings keys:
  * <pre>
  *   ai.openai.baseUrl = https://api.openai.com/v1
  *   ai.openai.apiKey  = sk-...
@@ -33,7 +25,6 @@ public class OpenAiProvider extends AbstractRestProvider {
     @Override
     protected String endpointUrl() {
         String base = AppSettings.getInstance().getProviderSetting(ID, "baseUrl", DEFAULT_BASE_URL);
-        // Normalise: strip trailing slash, append path
         return base.replaceAll("/+$", "") + "/chat/completions";
     }
 
@@ -42,15 +33,24 @@ public class OpenAiProvider extends AbstractRestProvider {
         return AppSettings.getInstance().getProviderSetting(ID, "apiKey", "");
     }
 
-    private String model() {
+    protected String model() {
         return AppSettings.getInstance().getProviderSetting(ID, "model", DEFAULT_MODEL);
+    }
+
+    /**
+     * Prepend {@code "model":"..."} for the default history serialiser in
+     * {@link AbstractRestProvider#buildRequestBody(java.util.List)}.
+     */
+    @Override
+    protected void appendModelField(StringBuilder sb) {
+        sb.append("\"model\":\"").append(jsonEscape(model())).append("\",");
     }
 
     @Override
     protected String buildRequestBody(String prompt) throws AiException {
         String sys = getSystemMessage();
-        StringBuilder sb = new StringBuilder();
-        sb.append("{\"model\":\"").append(jsonEscape(model())).append("\",");
+        StringBuilder sb = new StringBuilder("{");
+        appendModelField(sb);
         sb.append("\"messages\":[");
         if (!sys.isBlank()) {
             sb.append("{\"role\":\"system\",\"content\":\"").append(jsonEscape(sys)).append("\"},");
@@ -62,12 +62,8 @@ public class OpenAiProvider extends AbstractRestProvider {
 
     @Override
     protected String parseResponseBody(String body) throws AiException {
-        // Response shape: {"choices":[{"message":{"content":"..."}}]}
-        // We locate "content" after the first "message" occurrence to avoid
-        // matching "content" in the echo of the request (some servers include it).
         int msgIdx = body.indexOf("\"message\"");
         if (msgIdx < 0) throw new AiException("No 'message' field in OpenAI response: " + body);
-        String afterMsg = body.substring(msgIdx);
-        return jsonString(afterMsg, "content");
+        return jsonString(body.substring(msgIdx), "content");
     }
 }

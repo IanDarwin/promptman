@@ -8,17 +8,20 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 
 /**
  * Provider for Google Gemini via the Generative Language REST API.
  *
- * <p>Auth uses the {@code X-goog-api-key} header (not a query parameter
- * or {@code Authorization: Bearer}).
+ * <p>Auth uses the {@code X-goog-api-key} header.
+ * Gemini uses {@code "contents"}/{@code "parts"} rather than
+ * {@code "messages"}, and uses {@code "model"} instead of
+ * {@code "assistant"} for the AI role.
  *
  * Settings keys:
  * <pre>
  *   ai.gemini.apiKey = AIza...
- *   ai.gemini.model  = gemini-2.0-flash-latest
+ *   ai.gemini.model  = gemini-flash-latest
  * </pre>
  */
 public class GeminiProvider extends AbstractRestProvider {
@@ -46,36 +49,45 @@ public class GeminiProvider extends AbstractRestProvider {
 
     @Override
     protected String endpointUrl() {
-        var str = BASE_URL + model() + ":generateContent";
-        // System.out.println("endpointUrl = " + str);
-        return str;
+        return BASE_URL + model() + ":generateContent";
     }
 
-    /** Not used - Gemini auth goes in X-goog-api-key, handled in complete(). */
+    /** Not used — Gemini auth goes in X-goog-api-key, handled in geminiSend(). */
     @Override
     protected String apiKey() { return ""; }
 
-    /**
-     * Overrides the base implementation to inject the {@code X-goog-api-key} header.
-     */
+    // ---- complete() overrides: inject X-goog-api-key header ----
+
     @Override
     public String complete(String prompt) throws AiException {
         if (prompt == null || prompt.isBlank()) {
             throw new AiException("Prompt must not be blank");
         }
+        return geminiSend(buildRequestBody(prompt));
+    }
+
+    @Override
+    public String complete(List<Conversation.Message> history) throws AiException {
+        if (history == null || history.isEmpty()) {
+            throw new AiException("Conversation history must not be empty");
+        }
+        return geminiSend(buildRequestBody(history));
+    }
+
+    /** Shared HTTP POST with the Gemini-specific auth header. */
+    private String geminiSend(String body) throws AiException {
         String key = geminiApiKey();
         if (key.isBlank()) {
             throw new AiException("No API key configured for Gemini. Set ai.gemini.apiKey in Settings.");
         }
-
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(endpointUrl()))
                 .timeout(Duration.ofSeconds(60))
-                .header("Content-Type",    "application/json")
-                .header("X-goog-api-key",  key)
-                .POST(HttpRequest.BodyPublishers.ofString(buildRequestBody(prompt)))
+                .header("Content-Type",   "application/json")
+                .header("X-goog-api-key", key)
+                .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
-        // System.out.println("GeminiProvider::complete request = " + request);
+
         HttpResponse<String> response;
         try {
             response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
@@ -90,11 +102,10 @@ public class GeminiProvider extends AbstractRestProvider {
             throw new AiException("Gemini returned HTTP " + response.statusCode()
                     + ": " + response.body());
         }
-
-        final String result = parseResponseBody(response.body());
-        // System.out.println("GeminiProvider::complete result = " + result);
-        return result;
+        return parseResponseBody(response.body());
     }
+
+    // ---- Request body builders ----
 
     @Override
     protected String buildRequestBody(String prompt) throws AiException {
@@ -102,18 +113,43 @@ public class GeminiProvider extends AbstractRestProvider {
         StringBuilder sb = new StringBuilder("{");
         if (!sys.isBlank()) {
             sb.append("\"systemInstruction\":{\"parts\":[{\"text\":\"")
-              .append(jsonEscape(sys))
-              .append("\"}]},");
+              .append(jsonEscape(sys)).append("\"}]},");
         }
-        sb.append("\"contents\":[{\"parts\":[{\"text\":\"")
+        sb.append("\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"")
           .append(jsonEscape(prompt))
           .append("\"}]}]}");
         return sb.toString();
     }
 
+    /**
+     * Serialises the full history for Gemini.
+     * Gemini calls the AI role {@code "model"}, not {@code "assistant"},
+     * and uses {@code contents[].parts[].text} rather than
+     * {@code messages[].content}.
+     */
+    @Override
+    protected String buildRequestBody(List<Conversation.Message> history) throws AiException {
+        String sys = getSystemMessage();
+        StringBuilder sb = new StringBuilder("{");
+        if (!sys.isBlank()) {
+            sb.append("\"systemInstruction\":{\"parts\":[{\"text\":\"")
+              .append(jsonEscape(sys)).append("\"}]},");
+        }
+        sb.append("\"contents\":[");
+        for (int i = 0; i < history.size(); i++) {
+            Conversation.Message m = history.get(i);
+            // Gemini uses "model" where everyone else uses "assistant"
+            String geminiRole = Conversation.Message.ASSISTANT.equals(m.role()) ? "model" : "user";
+            sb.append("{\"role\":\"").append(geminiRole)
+              .append("\",\"parts\":[{\"text\":\"").append(jsonEscape(m.content())).append("\"}]}");
+            if (i < history.size() - 1) sb.append(",");
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
     @Override
     protected String parseResponseBody(String body) throws AiException {
-        // {"candidates":[{"content":{"parts":[{"text":"..."}],...},...}],...}
         int partsIdx = body.indexOf("\"parts\"");
         if (partsIdx < 0) throw new AiException("No 'parts' field in Gemini response: " + body);
         return jsonString(body.substring(partsIdx), "text");

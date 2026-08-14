@@ -8,19 +8,14 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 
 /**
  * Provider for Anthropic's Claude via the Messages API.
  *
- * <p>Claude's API differs from the OpenAI shape in two important ways:
- * <ul>
- *   <li>Authentication uses {@code x-api-key} and {@code anthropic-version}
- *       headers, not {@code Authorization: Bearer}</li>
- *   <li>The system message is a top-level field, not a message with role "system"</li>
- * </ul>
- * Because of the custom headers, this class manages its own HTTP call rather
- * than delegating to {@link AbstractRestProvider#complete}, but it still
- * extends {@link AbstractRestProvider} for the shared JSON helpers.
+ * <p>Auth uses {@code x-api-key} and {@code anthropic-version} headers.
+ * The system message is a top-level field, not a role in the messages array.
+ * Claude supports multi-turn conversation natively via the messages array.
  *
  * Settings keys:
  * <pre>
@@ -32,10 +27,10 @@ public class ClaudeProvider extends AbstractRestProvider {
 
     public static final String ID = "claude";
 
-    private static final String ENDPOINT         = "https://api.anthropic.com/v1/messages";
+    private static final String ENDPOINT          = "https://api.anthropic.com/v1/messages";
     private static final String ANTHROPIC_VERSION = "2023-06-01";
-    private static final String DEFAULT_MODEL    = "claude-sonnet-4-6";
-    private static final int    MAX_TOKENS       = 1024;
+    private static final String DEFAULT_MODEL     = "claude-sonnet-4-6";
+    private static final int    MAX_TOKENS        = 1024;
 
     private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -44,7 +39,6 @@ public class ClaudeProvider extends AbstractRestProvider {
     @Override public String getId()   { return ID; }
     @Override public String getName() { return "Claude (Anthropic)"; }
 
-    // endpointUrl and apiKey are used only by isAvailable(); complete() overrides directly.
     @Override protected String endpointUrl() { return ENDPOINT; }
 
     @Override
@@ -56,26 +50,37 @@ public class ClaudeProvider extends AbstractRestProvider {
         return AppSettings.getInstance().getProviderSetting(ID, "model", DEFAULT_MODEL);
     }
 
-    /**
-     * Overrides the base implementation to inject Anthropic-specific headers.
-     */
+    // ---- complete() overrides: inject Anthropic-specific headers ----
+
     @Override
     public String complete(String prompt) throws AiException {
         if (prompt == null || prompt.isBlank()) {
             throw new AiException("Prompt must not be blank");
         }
+        return claudeSend(buildRequestBody(prompt));
+    }
+
+    @Override
+    public String complete(List<Conversation.Message> history) throws AiException {
+        if (history == null || history.isEmpty()) {
+            throw new AiException("Conversation history must not be empty");
+        }
+        return claudeSend(buildRequestBody(history));
+    }
+
+    /** Shared HTTP POST with the Anthropic-specific auth headers. */
+    private String claudeSend(String body) throws AiException {
         String key = apiKey();
         if (key.isBlank()) {
             throw new AiException("No API key configured for Claude. Set ai.claude.apiKey in Settings.");
         }
-
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(ENDPOINT))
                 .timeout(Duration.ofSeconds(30))
-                .header("Content-Type",       "application/json")
-                .header("x-api-key",          key)
-                .header("anthropic-version",  ANTHROPIC_VERSION)
-                .POST(HttpRequest.BodyPublishers.ofString(buildRequestBody(prompt)))
+                .header("Content-Type",      "application/json")
+                .header("x-api-key",         key)
+                .header("anthropic-version", ANTHROPIC_VERSION)
+                .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
 
         HttpResponse<String> response;
@@ -92,41 +97,55 @@ public class ClaudeProvider extends AbstractRestProvider {
             throw new AiException("Claude returned HTTP " + response.statusCode()
                     + ": " + response.body());
         }
-
         return parseResponseBody(response.body());
     }
 
+    // ---- Request body builders ----
+
     @Override
-    protected String buildRequestBody(String prompt) {
-        // Claude Messages API shape:
-        // {
-        //   "model": "...",
-        //   "max_tokens": 1024,
-        //   "system": "...",          <- optional, top-level
-        //   "messages": [{"role":"user","content":"..."}]
-        // }
+    protected String buildRequestBody(String prompt) throws AiException {
         String sys = getSystemMessage();
-        StringBuilder sb = new StringBuilder();
-        sb.append("{");
+        StringBuilder sb = new StringBuilder("{");
         sb.append("\"model\":\"").append(jsonEscape(model())).append("\",");
         sb.append("\"max_tokens\":").append(MAX_TOKENS).append(",");
         if (!sys.isBlank()) {
             sb.append("\"system\":\"").append(jsonEscape(sys)).append("\",");
         }
         sb.append("\"messages\":[{\"role\":\"user\",\"content\":\"")
-          .append(jsonEscape(prompt))
-          .append("\"}]");
-        sb.append("}");
+          .append(jsonEscape(prompt)).append("\"}]}");
+        return sb.toString();
+    }
+
+    /**
+     * Serialises the full history for Claude.
+     * Claude's messages array accepts both "user" and "assistant" roles
+     * directly — no translation needed.  The system message remains
+     * a top-level field rather than a role entry.
+     */
+    @Override
+    protected String buildRequestBody(List<Conversation.Message> history) throws AiException {
+        String sys = getSystemMessage();
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"model\":\"").append(jsonEscape(model())).append("\",");
+        sb.append("\"max_tokens\":").append(MAX_TOKENS).append(",");
+        if (!sys.isBlank()) {
+            sb.append("\"system\":\"").append(jsonEscape(sys)).append("\",");
+        }
+        sb.append("\"messages\":[");
+        for (int i = 0; i < history.size(); i++) {
+            Conversation.Message m = history.get(i);
+            sb.append("{\"role\":\"").append(jsonEscape(m.role()))
+              .append("\",\"content\":\"").append(jsonEscape(m.content())).append("\"}");
+            if (i < history.size() - 1) sb.append(",");
+        }
+        sb.append("]}");
         return sb.toString();
     }
 
     @Override
     protected String parseResponseBody(String body) throws AiException {
-        // Response shape: {"content":[{"type":"text","text":"..."}], ...}
-        // Locate "text" after the first "content" array entry.
         int contentIdx = body.indexOf("\"content\"");
         if (contentIdx < 0) throw new AiException("No 'content' field in Claude response: " + body);
-        String afterContent = body.substring(contentIdx);
-        return jsonString(afterContent, "text");
+        return jsonString(body.substring(contentIdx), "text");
     }
 }
