@@ -123,7 +123,7 @@ class GeminiProviderTest {
     void complete_blankPrompt_throwsAiException() {
         assertThrows(AiException.class, () -> provider.complete(""));
         assertThrows(AiException.class, () -> provider.complete("   "));
-        assertThrows(AiException.class, () -> provider.complete(null));
+        assertThrows(AiException.class, () -> provider.complete((String)null));
     }
 
     // ---- model discovery ----

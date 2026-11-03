@@ -54,8 +54,6 @@ public class SettingsDialog extends JDialog {
         centre.setLayout(new BoxLayout(centre, BoxLayout.Y_AXIS));
         centre.setBorder(BorderFactory.createEmptyBorder(12, 12, 4, 12));
 
-        centre.add(buildAiPanel());
-        centre.add(Box.createVerticalStrut(8));
         centre.add(buildOcrPanel());
 
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
@@ -68,61 +66,6 @@ public class SettingsDialog extends JDialog {
 
         add(centre,  BorderLayout.CENTER);
         add(buttons, BorderLayout.SOUTH);
-    }
-
-    private JPanel buildAiPanel() {
-        JPanel outer = new JPanel(new BorderLayout(4, 6));
-        outer.setBorder(new TitledBorder("AI Provider"));
-
-        // Provider selector row
-        JPanel selectorRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        selectorRow.add(new JLabel("Active provider:"));
-        selectorRow.add(providerCombo);
-        outer.add(selectorRow, BorderLayout.NORTH);
-
-        // Discover providers; build one card per provider
-        List<AiProvider> providers = AiProvider.loadAll();
-        if (providers.isEmpty()) {
-            // Fallback if ServiceLoader finds nothing (e.g. running from IDE without resources)
-            providers = List.of(
-                new OpenAiProvider(),
-                new ClaudeProvider(),
-                new GeminiProvider(),
-                new OllamaProvider(),
-                new LlamaCppProvider()
-            );
-        }
-
-        for (AiProvider p : providers) {
-            providerCombo.addItem(p.getName());
-            ProviderPanel panel = new ProviderPanel(p.getId());
-            providerPanels.put(p.getName(), panel);
-            providerCards.add(panel, p.getName());
-        }
-        String lastUsedProvider = prefs.get("chosen_provider", "NONE");
-        if ("NONE".equals(lastUsedProvider)) {
-            for (AiProvider p : providers) {
-                if (p.isAvailable()) {
-                    lastUsedProvider = p.getName();
-                    prefs.put("chosen_provider", lastUsedProvider);
-                }
-            }
-            if ("NONE".equals(lastUsedProvider)) {
-                lastUsedProvider = null;
-            }
-        }
-        if (lastUsedProvider != null) {
-            providerCombo.setSelectedItem(lastUsedProvider);
-        }
-
-        providerCombo.addActionListener(e -> {
-            String selected = (String) providerCombo.getSelectedItem();
-            prefs.put("chosen_provider", selected);
-            ((CardLayout) providerCards.getLayout()).show(providerCards, selected);
-        });
-
-        outer.add(providerCards, BorderLayout.CENTER);
-        return outer;
     }
 
     private JPanel buildOcrPanel() {

@@ -31,7 +31,7 @@ public class StockPhrasesDialog extends JDialog {
 
     private final DefaultListModel<StockPhrase> listModel  = new DefaultListModel<>();
     private final JList<StockPhrase>            phraseList = new JList<>(listModel);
-    private final JTextArea textArea = new JTextArea(4, 25);  // narrower than before
+    private final JTextArea textArea = new JTextArea(3, 25);  // narrower than before
 
     private final JRadioButton prependRadio = new JRadioButton("Prepend");
     private final JRadioButton replaceRadio = new JRadioButton("Replace");

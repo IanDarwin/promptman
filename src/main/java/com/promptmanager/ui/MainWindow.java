@@ -134,12 +134,17 @@ public class MainWindow extends JFrame {
 
         JMenu toolsMenu = new JMenu("Tools");
         JMenuItem managePhrasesItem = new JMenuItem("Stock Phrases…");
-        JMenuItem settingsItem      = new JMenuItem("Settings…");
+        JMenuItem settingsItem      = new JMenuItem("Settings");
         managePhrasesItem.addActionListener(e -> openManagePhrases());
         settingsItem.addActionListener(e -> openSettings());
         toolsMenu.add(managePhrasesItem);
         toolsMenu.addSeparator();
         toolsMenu.add(settingsItem);
+
+        JMenu llmMenu = new JMenu("LLMs");
+        JMenuItem llmsItem = new JMenuItem("Providers/Models");
+        llmsItem.addActionListener(e -> openLLMs());
+        llmMenu.add(llmsItem);
 
         JMenu helpMenu = new JMenu("Help");
         JMenuItem usage = new JMenuItem("Usage (Opens in your browser)");
@@ -161,6 +166,7 @@ public class MainWindow extends JFrame {
 
         bar.add(fileMenu);
         bar.add(toolsMenu);
+        bar.add(llmMenu);
         bar.add(helpMenu);
         return bar;
     }
@@ -549,6 +555,8 @@ public class MainWindow extends JFrame {
     private void openSettings() {
         new SettingsDialog(this).setVisible(true);
     }
+
+    private void openLLMs() {new LLMsDialog(this).setVisible(true); }
 
     private void openManagePhrases() {
         new StockPhrasesDialog(this, stockPhraseDAO, this::insertPhrase, wordingArea::getText).setVisible(true);
